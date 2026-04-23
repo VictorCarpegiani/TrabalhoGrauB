@@ -1,0 +1,194 @@
+from collections import deque
+
+PAGE_SIZE = 8 * 1024
+MAIN_MEMORY_SIZE = 64 * 1024
+VIRTUAL_MEMORY_SIZE = 1 * 1024 * 1024
+
+NUM_FRAMES = MAIN_MEMORY_SIZE // PAGE_SIZE
+NUM_PAGES = VIRTUAL_MEMORY_SIZE // PAGE_SIZE
+
+print("Frames:", NUM_FRAMES)
+print("Páginas virtuais:", NUM_PAGES)
+
+
+class Processo:
+    def __init__(self, pid, tamanho_bytes, nome):
+        if tamanho_bytes < 1 or tamanho_bytes > VIRTUAL_MEMORY_SIZE:
+            raise ValueError("Tamanho do processo inválido.")
+
+        self.pid = pid
+        self.nome = nome
+        self.tamanho = tamanho_bytes
+
+        self.num_paginas = (tamanho_bytes + PAGE_SIZE - 1) // PAGE_SIZE
+
+        letra = chr(65 + (pid % 26))
+        self.dados = [letra for _ in range(tamanho_bytes)]
+
+        self.page_table = [
+            {"presente": False, "frame": None}
+            for _ in range(self.num_paginas)
+        ]
+
+    def ler_byte_virtual(self, endereco_virtual):
+        if endereco_virtual < 0 or endereco_virtual >= self.tamanho:
+            raise ValueError(f"Endereço virtual inválido para o processo {self.nome}.")
+        return self.dados[endereco_virtual]
+
+
+class MMU:
+    def __init__(self):
+        self.frames = [
+            {
+                "livre": True,
+                "pid": None,
+                "pagina": None,
+                "dados": [None] * PAGE_SIZE
+            }
+            for _ in range(NUM_FRAMES)
+        ]
+
+        self.fifo_queue = deque()
+        self.processos = {}
+
+    def adicionar_processo(self, processo):
+        self.processos[processo.pid] = processo
+
+    def encontrar_frame_livre(self):
+        for i, frame in enumerate(self.frames):
+            if frame["livre"]:
+                return i
+        return None
+
+    def carregar_pagina_no_frame(self, processo, pagina, frame_idx):
+        inicio = pagina * PAGE_SIZE
+        fim = min(inicio + PAGE_SIZE, processo.tamanho)
+
+        bloco = processo.dados[inicio:fim]
+
+        self.frames[frame_idx]["dados"] = bloco + [None] * (PAGE_SIZE - len(bloco))
+        self.frames[frame_idx]["livre"] = False
+        self.frames[frame_idx]["pid"] = processo.pid
+        self.frames[frame_idx]["pagina"] = pagina
+
+        processo.page_table[pagina]["presente"] = True
+        processo.page_table[pagina]["frame"] = frame_idx
+
+        self.fifo_queue.append((processo.pid, pagina, frame_idx))
+
+    def substituir_pagina_fifo(self):
+        pid_antigo, pagina_antiga, frame_idx = self.fifo_queue.popleft()
+
+        processo_antigo = self.processos[pid_antigo]
+        processo_antigo.page_table[pagina_antiga]["presente"] = False
+        processo_antigo.page_table[pagina_antiga]["frame"] = None
+
+        print(f"[SUBSTITUIÇÃO FIFO] Removendo página {pagina_antiga} do processo {processo_antigo.nome} do frame {frame_idx}")
+
+        return frame_idx
+
+    def acessar_endereco(self, pid, endereco_virtual):
+        if pid not in self.processos:
+            raise ValueError("Processo não encontrado.")
+
+        processo = self.processos[pid]
+
+        if endereco_virtual < 0 or endereco_virtual >= processo.tamanho:
+            raise ValueError("Endereço virtual fora do espaço do processo.")
+
+        pagina = endereco_virtual // PAGE_SIZE
+        deslocamento = endereco_virtual % PAGE_SIZE
+
+        print("\n==============================")
+        print(f"Processo: {processo.nome} (PID {processo.pid})")
+        print(f"Endereço virtual gerado: {endereco_virtual}")
+        print(f"Página: {pagina}, deslocamento: {deslocamento}")
+
+        entrada = processo.page_table[pagina]
+
+        if entrada["presente"]:
+            frame_idx = entrada["frame"]
+            print("[MMU] Página presente na memória principal.")
+        else:
+            print("[MMU] FALTA DE PÁGINA!")
+
+            frame_idx = self.encontrar_frame_livre()
+
+            if frame_idx is not None:
+                print(f"[MMU] Frame livre encontrado: {frame_idx}")
+            else:
+                print("[MMU] Não há frame livre. Será feita substituição.")
+                frame_idx = self.substituir_pagina_fifo()
+
+            self.carregar_pagina_no_frame(processo, pagina, frame_idx)
+            print(f"[MMU] Página {pagina} do processo {processo.nome} carregada no frame {frame_idx}")
+
+        endereco_fisico = frame_idx * PAGE_SIZE + deslocamento
+        conteudo = self.frames[frame_idx]["dados"][deslocamento]
+
+        print(f"[MMU] Endereço físico traduzido: {endereco_fisico}")
+        print(f"[MMU] Conteúdo acessado: {conteudo}")
+
+        return endereco_fisico, conteudo
+
+
+def mostrar_memoria(mmu):
+    print("\n===== MEMÓRIA PRINCIPAL =====")
+    for i, frame in enumerate(mmu.frames):
+        if frame["livre"]:
+            print(f"Frame {i}: LIVRE")
+        else:
+            print(f"Frame {i}: Processo PID {frame['pid']} | Página {frame['pagina']}")
+
+
+def mostrar_tabela_paginas(processo):
+    print(f"\n===== TABELA DE PÁGINAS: {processo.nome} =====")
+    for i, entrada in enumerate(processo.page_table):
+        print(f"Página {i}: presente={entrada['presente']} | frame={entrada['frame']}")
+
+
+def mostrar_fila_fifo(mmu):
+    print("\n===== FILA FIFO =====")
+    if not mmu.fifo_queue:
+        print("Fila FIFO vazia.")
+    else:
+        for pid, pagina, frame in mmu.fifo_queue:
+            print(f"PID {pid} | Página {pagina} | Frame {frame}")
+
+
+def main():
+    mmu = MMU()
+
+    p1 = Processo(pid=1, tamanho_bytes=20000, nome="Processo_A")
+    p2 = Processo(pid=2, tamanho_bytes=50000, nome="Processo_B")
+
+    mmu.adicionar_processo(p1)
+    mmu.adicionar_processo(p2)
+
+    acessos = [
+        (1, 0),
+        (1, 9000),
+        (1, 16000),
+        (2, 0),
+        (2, 9000),
+        (2, 17000),
+        (1, 3000),
+        (2, 25000),
+        (2, 33000),
+        (1, 12000),
+        (2, 41000),
+        (2, 49000),
+        (1, 17000),
+        (2, 49999),
+    ]
+
+    for pid, endereco in acessos:
+        mmu.acessar_endereco(pid, endereco)
+
+    mostrar_memoria(mmu)
+    mostrar_tabela_paginas(p1)
+    mostrar_tabela_paginas(p2)
+    mostrar_fila_fifo(mmu)
+
+
+main()
